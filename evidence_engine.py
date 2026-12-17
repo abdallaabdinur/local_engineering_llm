@@ -12,8 +12,15 @@ The engine is intentionally deterministic:
 from __future__ import annotations
 
 from typing import Any, Dict, List
+from contextvars import ContextVar
 
-from tools import run_select
+_QUERY_EXECUTOR = ContextVar("evidence_query_executor", default=None)
+
+def _execute(sql: str, max_rows: int = 100):
+    executor = _QUERY_EXECUTOR.get()
+    if executor is None:
+        raise RuntimeError("Evidence Engine requires an MCP query_executor.")
+    return executor(sql, max_rows=max_rows)
 
 
 def _first_row(result: Dict[str, Any]) -> Dict[str, Any]:
@@ -84,7 +91,7 @@ def get_basic_evidence(county: str) -> Dict[str, Any]:
 
     sql = sql.replace("%s", f"'{safe_county}'")
 
-    result = run_select(sql)
+    result = _execute(sql)
 
     row = _first_row(result)
 
@@ -162,7 +169,7 @@ def get_insurer_concentration(
     LIMIT {int(limit)}
     """
 
-    return run_select(sql)
+    return _execute(sql)
 
 
 def get_facility_concentration(
@@ -210,7 +217,7 @@ def get_facility_concentration(
     LIMIT {int(limit)}
     """
 
-    return run_select(sql)
+    return _execute(sql)
 
 
 def get_claim_type_concentration(
@@ -249,7 +256,7 @@ def get_claim_type_concentration(
     LIMIT {int(limit)}
     """
 
-    return run_select(sql)
+    return _execute(sql)
 
 
 def get_high_value_claims(
@@ -282,7 +289,7 @@ def get_high_value_claims(
     LIMIT {int(limit)}
     """
 
-    return run_select(sql)
+    return _execute(sql)
 
 
 def get_amount_repetition(
@@ -319,7 +326,7 @@ def get_amount_repetition(
     LIMIT {int(limit)}
     """
 
-    return run_select(sql)
+    return _execute(sql)
 
 
 def get_daily_concentration(
@@ -359,7 +366,7 @@ def get_daily_concentration(
     LIMIT {int(limit)}
     """
 
-    return run_select(sql)
+    return _execute(sql)
 
 
 def calculate_concentration(
@@ -408,13 +415,20 @@ def calculate_concentration(
     return evidence
 
 
-def build_evidence(county: str) -> Dict[str, Any]:
+def build_evidence(county: str, *, query_executor) -> Dict[str, Any]:
     """
     Run the complete evidence collection process.
     """
 
     county = county.strip().upper()
+    token = _QUERY_EXECUTOR.set(query_executor)
+    try:
+        return _build_evidence_with_executor(county)
+    finally:
+        _QUERY_EXECUTOR.reset(token)
 
+
+def _build_evidence_with_executor(county: str) -> Dict[str, Any]:
     basic = get_basic_evidence(county)
 
     total_exposure = basic[
@@ -605,6 +619,8 @@ def summarize_evidence(
 
 def investigate_evidence(
     county: str,
+    *,
+    query_executor,
 ) -> Dict[str, Any]:
     """
     Public entry point.
@@ -612,7 +628,7 @@ def investigate_evidence(
     Collect evidence and produce deterministic findings.
     """
 
-    evidence = build_evidence(county)
+    evidence = build_evidence(county, query_executor=query_executor)
 
     summary = summarize_evidence(
         evidence

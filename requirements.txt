@@ -1,20 +1,31 @@
-streamlit
-pandas
-plotly
-psycopg2-binary
-sqlglot
-python-dotenv
-openai
-prometheus-client
-cachetools
-scikit-learn
-fastapi
-pydantic
-requests
-uvicorn
+# Core application and UI
+streamlit>=1.40,<2
+pandas>=2.2,<4
+plotly>=5.24,<8
 
-# Optional: only used if REDIS_URL is set (see distributed_store.py).
-# Safe to leave installed even when unused - distributed_store.py
-# degrades to in-memory caching automatically if this isn't installed
-# or Redis isn't reachable.
-redis
+# PostgreSQL connectivity and SQL parsing/validation
+psycopg2-binary>=2.9.9,<3
+sqlglot>=25,<31
+
+# MCP client/server
+mcp==2.3.0
+
+# Local LLM integration
+# The OpenAI SDK is used with Ollama's OpenAI-compatible local endpoint.
+# It does not require use of OpenAI-hosted services.
+openai>=1.50,<4
+
+# Configuration, API, and HTTP
+python-dotenv>=1.0,<2
+fastapi>=0.115,<1
+pydantic>=2.8,<3
+requests>=2.32,<3
+uvicorn[standard]>=0.30,<1
+
+# Analytics and anomaly detection
+scikit-learn>=1.5,<2
+
+# Monitoring, caching, and optional distributed cache
+prometheus-client>=0.20,<1
+cachetools>=5.5,<8
+redis>=5,<9

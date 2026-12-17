@@ -2,7 +2,9 @@ import math
 from decimal import Decimal
 from statistics import mean, median, stdev, StatisticsError
 
-from tools import run_select
+from contextvars import ContextVar
+
+_QUERY_EXECUTOR = ContextVar("complex_analysis_query_executor", default=None)
 
 
 # ============================================================
@@ -152,10 +154,10 @@ def execute_analysis(
 
     try:
 
-        result = run_select(
-            sql,
-            max_rows=ANALYSIS_MAX_ROWS,
-        )
+        query_executor = _QUERY_EXECUTOR.get()
+        if query_executor is None:
+            raise RuntimeError("Complex analytics requires an MCP query_executor.")
+        result = query_executor(sql, max_rows=ANALYSIS_MAX_ROWS)
 
         if not isinstance(
             result,
@@ -1085,6 +1087,8 @@ def top_rows(
 
 def run_complex_analysis(
     question,
+    *,
+    query_executor,
 ):
     """
     Execute a controlled multi-dimensional investigation.
@@ -1095,6 +1099,14 @@ def run_complex_analysis(
     then derives statistical findings from that evidence.
     """
 
+    token = _QUERY_EXECUTOR.set(query_executor)
+    try:
+        return _run_complex_analysis(question)
+    finally:
+        _QUERY_EXECUTOR.reset(token)
+
+
+def _run_complex_analysis(question):
     analyses = {}
 
     # ========================================================

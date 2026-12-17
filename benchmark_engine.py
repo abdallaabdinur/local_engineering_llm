@@ -1,6 +1,3 @@
-from tools import run_select
-
-
 def _rows(result):
     """
     Normalize database results into a list of dictionaries.
@@ -48,7 +45,7 @@ def _median(values):
     ) / 2.0
 
 
-def benchmark_county(county):
+def benchmark_county(county, *, query_executor):
     """
     Build national and claim-type benchmarks for a county.
 
@@ -110,7 +107,7 @@ def benchmark_county(county):
         WHERE claim_amount > 0
     """
 
-    national_stats_result = run_select(
+    national_stats_result = query_executor(
         national_stats_sql,
         max_rows=1,
     )
@@ -254,7 +251,7 @@ def benchmark_county(county):
             claim_id
     """
 
-    county_result = run_select(
+    county_result = query_executor(
         county_sql,
         max_rows=1000,
     )

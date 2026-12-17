@@ -341,6 +341,8 @@ def _build_summary(cases):
 def build_investigation_cases(
     county,
     limit=25,
+    *,
+    query_executor,
 ):
     """
     Build investigation cases.
@@ -397,9 +399,13 @@ def build_investigation_cases(
     # BUILD EVIDENCE
     # --------------------------------------------------------
 
+    if query_executor is None or not callable(query_executor):
+        raise RuntimeError("build_investigation_cases requires an MCP query_executor.")
+
     result = build_evidence_packages(
         county,
         limit=limit,
+        query_executor=query_executor,
     )
 
     if not result:

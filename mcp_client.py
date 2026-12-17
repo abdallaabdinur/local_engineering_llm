@@ -165,3 +165,96 @@ def mcp_run_select(sql, max_rows=None):
 
 def mcp_explain_query(sql):
     return _call_tool("explain_sql", {"sql": sql}, timeout=60)
+
+
+# ==========================================
+# ADVANCED CLAIMS ANALYTICS MCP TOOLS
+# ==========================================
+
+def mcp_run_claim_anomaly_detection(
+    limit=5000,
+    contamination=0.02,
+    result_limit=100,
+):
+    """Run Isolation Forest and Local Outlier Factor claim anomaly analysis."""
+    return _call_tool(
+        "run_claim_anomaly_detection",
+        {
+            "limit": limit,
+            "contamination": contamination,
+            "result_limit": result_limit,
+        },
+        timeout=180,
+    )
+
+
+def mcp_analyze_client_facility_relationships(
+    minimum_interactions=5,
+    limit=100,
+):
+    """Rank unusually dense client-facility relationships."""
+    return _call_tool(
+        "analyze_client_facility_relationships",
+        {
+            "minimum_interactions": minimum_interactions,
+            "limit": limit,
+        },
+        timeout=120,
+    )
+
+
+def mcp_analyze_monthly_claim_dispersion():
+    """Analyze monthly claim-count dispersion."""
+    return _call_tool(
+        "analyze_monthly_claim_dispersion",
+        {},
+        timeout=120,
+    )
+
+
+def mcp_investigate_county_claims(county):
+    """Return a detailed claims investigation summary for a county."""
+    return _call_tool(
+        "investigate_county_claims",
+        {"county": county},
+        timeout=120,
+    )
+
+
+def mcp_compare_county_claims_to_national(county):
+    """Compare a county's claims metrics with national metrics."""
+    return _call_tool(
+        "compare_county_claims_to_national",
+        {"county": county},
+        timeout=120,
+    )
+
+
+def mcp_analyze_county_claim_distribution(county):
+    """Analyze the distribution of claims for a county."""
+    return _call_tool(
+        "analyze_county_claim_distribution",
+        {"county": county},
+        timeout=120,
+    )
+
+
+def mcp_list_available_tools():
+    """Return the names and descriptions of all tools exposed by the MCP server."""
+    _start_client()
+    if _session is None or _loop is None:
+        raise RuntimeError("MCP session is not available.")
+
+    future = asyncio.run_coroutine_threadsafe(
+        _session.list_tools(),
+        _loop,
+    )
+    result = future.result(timeout=30)
+
+    return [
+        {
+            "name": tool.name,
+            "description": tool.description,
+        }
+        for tool in result.tools
+    ]

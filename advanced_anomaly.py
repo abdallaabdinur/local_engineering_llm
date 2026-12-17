@@ -13,7 +13,6 @@ from typing import Any
 from sklearn.ensemble import IsolationForest
 from sklearn.neighbors import LocalOutlierFactor
 
-from tools import run_select
 
 
 CLAIM_FEATURE_SQL = """
@@ -118,8 +117,8 @@ def _percentile_ranks(values: list[float]) -> list[float]:
     ]
 
 
-def _feature_rows(limit: int) -> tuple[list[dict[str, Any]], str | None]:
-    result = run_select(
+def _feature_rows(limit: int, query_executor) -> tuple[list[dict[str, Any]], str | None]:
+    result = query_executor(
         CLAIM_FEATURE_SQL.replace("%s", str(min(max(int(limit), 100), 10000)), 1),
         max_rows=limit,
     )
@@ -145,13 +144,15 @@ def analyze_claim_ml_anomalies(
     limit: int = 5000,
     contamination: float = 0.02,
     result_limit: int = 100,
+    *,
+    query_executor,
 ) -> dict[str, Any]:
     """Score claim-level feature vectors with Isolation Forest and LOF."""
 
     limit = min(max(int(limit), 100), 10000)
     result_limit = min(max(int(result_limit), 1), 500)
     contamination = min(max(float(contamination), 0.001), 0.2)
-    rows, error = _feature_rows(limit)
+    rows, error = _feature_rows(limit, query_executor)
     if error:
         return {
             "algorithm": "isolation_forest_lof",
@@ -249,12 +250,14 @@ def analyze_claim_ml_anomalies(
 def analyze_relationship_anomalies(
     minimum_interactions: int = 5,
     limit: int = 100,
+    *,
+    query_executor,
 ) -> dict[str, Any]:
     """Rank unusually dense client-facility relationships."""
 
     minimum_interactions = max(int(minimum_interactions), 2)
     limit = min(max(int(limit), 1), 500)
-    result = run_select(
+    result = query_executor(
         RELATIONSHIP_SQL.replace("%s", str(minimum_interactions), 1)
         .replace("%s", str(limit), 1),
         max_rows=limit,
@@ -294,10 +297,10 @@ def analyze_relationship_anomalies(
     }
 
 
-def analyze_count_dispersion() -> dict[str, Any]:
+def analyze_count_dispersion(*, query_executor) -> dict[str, Any]:
     """Recommend Poisson or Negative Binomial monitoring from count dispersion."""
 
-    result = run_select(MONTH_COUNT_SQL, max_rows=1000)
+    result = query_executor(MONTH_COUNT_SQL, max_rows=1000)
     if isinstance(result, dict) and result.get("error"):
         return {
             "algorithm": "poisson_vs_negative_binomial",

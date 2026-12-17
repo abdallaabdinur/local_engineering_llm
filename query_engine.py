@@ -1,6 +1,5 @@
 import os
 import re
-import json
 import time
 import logging
 from dataclasses import dataclass
@@ -31,273 +30,68 @@ class QueryPlan:
 
 
 # ============================================================
-# COMPLEXITY SCORING (OpenAI)
+# LOCAL-ONLY COMPLEXITY SCORING
 # ============================================================
-#
-# When no deterministic SQL pattern matches a question, we ask
-# a real OpenAI model to rate how complex the question is on a
-# scale of 1-10 BEFORE handing it to the local SQL-generation
-# model. The score decides which SQL-generation strategy
-# agent.py should use:
-#
-#   1-3   SIMPLE      -> single-shot SQL generation
-#   4-7   STANDARD    -> single-shot SQL generation + repair
-#   8-10  MULTI_STEP  -> multi-step / agentic SQL generation
-#
-# This call is intentionally decoupled from the local Ollama
-# client used for actual SQL generation elsewhere in this
-# project (see agent.py) -- it uses a separate, faster/cheaper
-# hosted model because a small local model is not reliable at
-# self-rating difficulty. Defaults to Groq's free tier; see
-# _get_complexity_client() below for how to point it elsewhere.
-#
-# The call is only made when a deterministic pattern in
-# build_sql() did NOT match, so it never adds latency or cost to
-# the fast-path questions that already work today.
+# Complexity is estimated with deterministic local heuristics.
+# No hosted model, API key, network request, or remote provider is
+# used by this module. The score only selects the SQL-generation
+# strategy in agent.py; SQL generation itself uses the local Ollama
+# model configured there.
 # ============================================================
 
-OPENAI_API_KEY = os.getenv(
-    "OPENAI_API_KEY"
-)
-
-# Groq's free tier (https://console.groq.com/keys) is the default
-# provider for complexity scoring since it's a genuinely free,
-# OpenAI-compatible API -- no card required, generous rate limits.
-# Set GROQ_API_KEY in .env to use it. If you'd rather use real
-# OpenAI (or any other OpenAI-compatible provider), set
-# COMPLEXITY_API_KEY and COMPLEXITY_BASE_URL explicitly and they
-# take priority over the Groq defaults below.
-GROQ_API_KEY = os.getenv(
-    "GROQ_API_KEY"
-)
-
-COMPLEXITY_API_KEY = (
-    os.getenv("COMPLEXITY_API_KEY")
-    or GROQ_API_KEY
-    or OPENAI_API_KEY
-)
-
-COMPLEXITY_BASE_URL = os.getenv(
-    "COMPLEXITY_BASE_URL",
-    (
-        "https://api.groq.com/openai/v1"
-        if (
-            os.getenv("COMPLEXITY_API_KEY") is None
-            and GROQ_API_KEY is not None
-        )
-        else None
-    ),
-)
-
-COMPLEXITY_MODEL = os.getenv(
-    "COMPLEXITY_MODEL",
-    "qwen/qwen3.8-27b",
-)
-
-COMPLEXITY_TIMEOUT = float(
-    os.getenv(
-        "COMPLEXITY_TIMEOUT",
-        "10",
-    )
-)
-
-# Used whenever the scoring call itself is unavailable (missing
-# API key, network error, bad response, etc). STANDARD is a
-# deliberately safe middle-ground default: it keeps using the
-# existing, already-working single-shot generation path rather
-# than either under- or over-escalating a question we couldn't
-# actually score.
 DEFAULT_COMPLEXITY_SCORE = 5
-
-_complexity_client = None
-
-
-def _get_complexity_client():
-    """
-    Lazily construct the OpenAI-compatible client used only for
-    complexity scoring. Lazy so importing this module never fails
-    just because no API key is set (e.g. in tests, or when a
-    deployment never needs the LLM/COMPLEX path).
-
-    Defaults to Groq's free, OpenAI-compatible endpoint. Set
-    COMPLEXITY_API_KEY (+ optionally COMPLEXITY_BASE_URL) to point
-    this at a different provider, such as real OpenAI, OpenRouter,
-    or anything else that speaks the OpenAI chat completions API.
-    """
-
-    global _complexity_client
-
-    if _complexity_client is not None:
-
-        return _complexity_client
-
-    if not COMPLEXITY_API_KEY:
-
-        return None
-
-    from openai import OpenAI
-
-    client_kwargs = {
-        "api_key": COMPLEXITY_API_KEY,
-    }
-
-    if COMPLEXITY_BASE_URL:
-
-        client_kwargs["base_url"] = COMPLEXITY_BASE_URL
-
-    _complexity_client = OpenAI(
-        **client_kwargs
-    )
-
-    return _complexity_client
-
-
-COMPLEXITY_SYSTEM_PROMPT = """
-You rate the complexity of natural-language questions that will
-be turned into a PostgreSQL query against a healthcare claims
-database.
-
-Respond with a JSON object in this exact format:
-{"score": <integer from 1 to 10>}
-
-Guidance:
-
-1-3  = a single aggregate over one table, one or two simple
-       filters (e.g. a count, sum, or average with an optional
-       county/date filter).
-
-4-7  = requires grouping, ranking, multiple filters, joins
-       across concepts, or comparing more than one segment.
-
-8-10 = requires multiple dependent steps, statistical reasoning,
-       ambiguous or open-ended analysis, or combining several
-       unrelated metrics into one judgement.
-"""
 
 
 def score_complexity(
     question: str,
 ) -> int:
-    """
-    Ask OpenAI/Groq to rate a question's complexity from 1-10.
+    """Estimate question complexity locally, without an API call.
 
-    Always returns an int in [1, 10]. Results are cached in
-    _COMPLEXITY_CACHE keyed on normalize_question() to avoid
-    redundant LLM round-trips for repeated or similar questions.
-    Uses response_format={"type": "json_object"} for structured output.
-    Falls back to DEFAULT_COMPLEXITY_SCORE on any failure (missing key,
-    network error, malformed response) so a scoring outage never
-    breaks the planner -- it just degrades to today's behavior.
+    This is a routing heuristic, not an assessment of SQL correctness.
+    Questions with comparison, ranking, trend, statistical, or
+    multi-part language receive higher scores.
     """
 
-    if not question:
+    if not question or not question.strip():
         return DEFAULT_COMPLEXITY_SCORE
 
-    cached_score = get_cached_complexity(question)
-    if cached_score is not None:
-        logger.info(
-            "Complexity score from cache for %r: %d",
-            question,
-            cached_score,
-        )
-        return cached_score
+    q = re.sub(r"\s+", " ", question.lower()).strip()
+    score = 3
 
-    client = _get_complexity_client()
+    # Grouping, ranking, and comparative analysis usually need more
+    # than a simple aggregate query.
+    if re.search(
+        r"\b(compare|comparison|versus|vs\.?|difference|highest|lowest|top|bottom|rank|ranking|per\s+(county|facility|client|month|year))\b",
+        q,
+    ):
+        score += 2
 
-    if client is None:
+    # Trends and distributions often require grouping and ordering.
+    if re.search(
+        r"\b(trend|over time|distribution|breakdown|monthly|weekly|quarterly|yearly|percentage|proportion)\b",
+        q,
+    ):
+        score += 2
 
-        logger.warning(
-            "No complexity-scoring API key set "
-            "(GROQ_API_KEY / COMPLEXITY_API_KEY / "
-            "OPENAI_API_KEY); using default complexity "
-            "score %d",
-            DEFAULT_COMPLEXITY_SCORE,
-        )
+    # Multi-part or statistical questions may require several steps.
+    if re.search(
+        r"\b(analy[sz]e|investigate|relationship|correlation|anomal|outlier|forecast|predict|explain why|root cause)\b",
+        q,
+    ):
+        score += 3
 
-        return DEFAULT_COMPLEXITY_SCORE
+    if re.search(r"\b(and also|as well as|along with|additionally)\b", q):
+        score += 1
 
-    try:
+    # Multiple explicit metrics increase the likely query complexity.
+    metric_terms = re.findall(
+        r"\b(count|number|total|sum|average|mean|median|maximum|minimum|rate|percentage)\b",
+        q,
+    )
+    if len(metric_terms) >= 2:
+        score += 1
 
-        response = client.chat.completions.create(
-            model=COMPLEXITY_MODEL,
-            messages=[
-                {
-                    "role": "system",
-                    "content": COMPLEXITY_SYSTEM_PROMPT,
-                },
-                {
-                    "role": "user",
-                    "content": question,
-                },
-            ],
-            response_format={"type": "json_object"},
-            max_tokens=30,
-            temperature=0,
-            timeout=COMPLEXITY_TIMEOUT,
-        )
-
-        content = (
-            response.choices[0].message.content
-            or ""
-        ).strip()
-
-        score = None
-        try:
-            parsed = json.loads(content)
-            if isinstance(parsed, dict):
-                val = parsed.get("score")
-                if val is None:
-                    val = (
-                        parsed.get("complexity")
-                        or parsed.get("complexity_score")
-                    )
-                if val is not None:
-                    score = int(val)
-            elif isinstance(parsed, (int, float)):
-                score = int(parsed)
-        except Exception:
-            pass
-
-        if score is None:
-            match = re.search(
-                r"\d+",
-                content,
-            )
-            if match:
-                score = int(match.group(0))
-
-        if score is None:
-
-            logger.warning(
-                "Complexity scoring returned no score "
-                "(%r); using default score %d",
-                content,
-                DEFAULT_COMPLEXITY_SCORE,
-            )
-
-            return DEFAULT_COMPLEXITY_SCORE
-
-        final_score = min(
-            max(score, 1),
-            10,
-        )
-
-        cache_complexity(
-            question,
-            final_score,
-        )
-
-        return final_score
-
-    except Exception:
-
-        logger.exception(
-            "Complexity scoring call failed; "
-            "using default score %d",
-            DEFAULT_COMPLEXITY_SCORE,
-        )
-
-        return DEFAULT_COMPLEXITY_SCORE
+    return min(max(score, 1), 10)
 
 
 def band_for_score(
@@ -395,42 +189,196 @@ def normalize_question(question: str) -> str:
 
 
 def extract_time_window(question: str) -> Optional[str]:
-    """Return a normalized relative time interval from a question."""
+    """
+    Convert natural-language date/time phrases into a normalized token.
+
+    Supported tokens:
+      TODAY, YESTERDAY, THIS_WEEK, LAST_WEEK,
+      THIS_MONTH, LAST_MONTH, THIS_YEAR, LAST_YEAR,
+      ROLLING:<amount>:<unit>,
+      ON:<YYYY-MM-DD>, FROM:<YYYY-MM-DD>:<YYYY-MM-DD>,
+      SINCE:<YYYY-MM-DD>, BEFORE:<YYYY-MM-DD>.
+
+    "Last 7 days" is rolling; "last week" is the previous calendar week.
+    All calendar periods use the configured CLAIMS_TIMEZONE (default Africa/Nairobi).
+    """
+    from datetime import date, datetime
 
     q = normalize_question(question)
+    if not q:
+        return None
+
+    # Explicit ISO date range: between YYYY-MM-DD and YYYY-MM-DD
+    m = re.search(
+        r"\bbetween\s+(\d{4}-\d{2}-\d{2})\s+and\s+(\d{4}-\d{2}-\d{2})\b",
+        q,
+    )
+    if m:
+        start, end = m.groups()
+        try:
+            start_d, end_d = date.fromisoformat(start), date.fromisoformat(end)
+            if end_d < start_d:
+                return None
+            return f"FROM:{start}: {end}".replace(": ", ":")
+        except ValueError:
+            return None
+
+    # Explicit single date: on 2026-12-10 / for 2026-12-10
+    m = re.search(r"\b(?:on|for|dated?)\s+(\d{4}-\d{2}-\d{2})\b", q)
+    if m:
+        try:
+            return f"ON:{date.fromisoformat(m.group(1)).isoformat()}"
+        except ValueError:
+            return None
+
+    # Since / after a date (inclusive)
+    m = re.search(r"\b(?:since|from|after)\s+(\d{4}-\d{2}-\d{2})\b", q)
+    if m:
+        try:
+            return f"SINCE:{date.fromisoformat(m.group(1)).isoformat()}"
+        except ValueError:
+            return None
+
+    # Before / until a date (exclusive next day for "until")
+    m = re.search(r"\b(?:before|until|up to)\s+(\d{4}-\d{2}-\d{2})\b", q)
+    if m:
+        try:
+            return f"BEFORE:{date.fromisoformat(m.group(1)).isoformat()}"
+        except ValueError:
+            return None
+
+    calendar_phrases = (
+        (r"\b(today|currently today)\b", "TODAY"),
+        (r"\b(yesterday)\b", "YESTERDAY"),
+        (r"\b(this week|current week)\b", "THIS_WEEK"),
+        (r"\b(last week|previous week)\b", "LAST_WEEK"),
+        (r"\b(this month|current month)\b", "THIS_MONTH"),
+        (r"\b(last month|previous month)\b", "LAST_MONTH"),
+        (r"\b(this year|current year|year to date|ytd)\b", "THIS_YEAR"),
+        (r"\b(last year|previous year)\b", "LAST_YEAR"),
+    )
+    for pattern, token in calendar_phrases:
+        if re.search(pattern, q):
+            return token
+
     number_words = {
-        "one": 1,
-        "two": 2,
-        "three": 3,
-        "four": 4,
-        "five": 5,
-        "six": 6,
-        "seven": 7,
-        "eight": 8,
-        "nine": 9,
-        "ten": 10,
+        "a": 1, "an": 1, "one": 1, "two": 2, "three": 3,
+        "four": 4, "five": 5, "six": 6, "seven": 7,
+        "eight": 8, "nine": 9, "ten": 10,
     }
-    match = re.search(
-        r"\b(?:last|past|previous)\s+"
-        r"(?:(\d+|one|two|three|four|five|six|seven|eight|nine|ten)\s+)?"
+    m = re.search(
+        r"\b(?:last|past|previous|over the last|in the last)\s+"
+        r"(a|an|\d+|one|two|three|four|five|six|seven|eight|nine|ten)\s+"
         r"(minutes?|hours?|days?|weeks?|months?|years?)\b",
         q,
     )
+    if m:
+        raw_amount, raw_unit = m.groups()
+        amount = number_words.get(raw_amount)
+        if amount is None:
+            try:
+                amount = int(raw_amount)
+            except ValueError:
+                return None
+        if not 1 <= amount <= 10000:
+            return None
+        unit = raw_unit.rstrip("s")
+        return f"ROLLING:{amount}:{unit}"
 
-    if not match:
-        return None
+    # Common shorthand without a number.
+    m = re.search(r"\b(past|last)\s+(24 hours|7 days|30 days|90 days)\b", q)
+    if m:
+        amount, unit = {
+            "24 hours": (24, "hour"),
+            "7 days": (7, "day"),
+            "30 days": (30, "day"),
+            "90 days": (90, "day"),
+        }[m.group(2)]
+        return f"ROLLING:{amount}:{unit}"
 
-    raw_amount = match.group(1) or "1"
-    amount = number_words.get(raw_amount, None)
-    if amount is None:
-        amount = int(raw_amount)
+    return None
 
-    if not 1 <= amount <= 1000:
-        return None
 
-    unit = match.group(2).rstrip("s")
-    return f"{amount} {unit}"
+def build_time_predicate(
+    time_window: Optional[str],
+    timestamp_column: str = "creation",
+    timezone_name: Optional[str] = None,
+) -> str:
+    """
+    Build a PostgreSQL predicate for a TIMESTAMPTZ `creation` column.
 
+    Calendar boundaries are calculated in CLAIMS_TIMEZONE (Africa/Nairobi by
+    default), then converted to timestamptz. Intervals use CURRENT_TIMESTAMP.
+    """
+    if not time_window:
+        return ""
+
+    tz = timezone_name or os.getenv("CLAIMS_TIMEZONE", "Africa/Nairobi")
+    # Only accept a safe IANA-style timezone token in generated SQL.
+    if not re.fullmatch(r"[A-Za-z_+-]+(?:/[A-Za-z0-9_+.-]+)*", tz):
+        raise ValueError("Invalid CLAIMS_TIMEZONE setting")
+
+    col = timestamp_column
+    local_now = f"(CURRENT_TIMESTAMP AT TIME ZONE '{tz}')"
+
+    def local_midnight(expr: str) -> str:
+        return f"(({expr}) AT TIME ZONE '{tz}')"
+
+    day_start = f"date_trunc('day', {local_now})"
+    week_start = f"date_trunc('week', {local_now})"
+    month_start = f"date_trunc('month', {local_now})"
+    year_start = f"date_trunc('year', {local_now})"
+
+    calendar = {
+        "TODAY": (day_start, f"({day_start} + INTERVAL '1 day')"),
+        "YESTERDAY": (f"({day_start} - INTERVAL '1 day')", day_start),
+        "THIS_WEEK": (week_start, f"({week_start} + INTERVAL '1 week')"),
+        "LAST_WEEK": (f"({week_start} - INTERVAL '1 week')", week_start),
+        "THIS_MONTH": (month_start, f"({month_start} + INTERVAL '1 month')"),
+        "LAST_MONTH": (f"({month_start} - INTERVAL '1 month')", month_start),
+        "THIS_YEAR": (year_start, f"({year_start} + INTERVAL '1 year')"),
+        "LAST_YEAR": (f"({year_start} - INTERVAL '1 year')", year_start),
+    }
+
+    if time_window in calendar:
+        start_local, end_local = calendar[time_window]
+        start_ts = local_midnight(start_local)
+        end_ts = local_midnight(end_local)
+        return f"({col} >= {start_ts} AND {col} < {end_ts})"
+
+    m = re.fullmatch(r"ROLLING:(\d+):(minute|hour|day|week|month|year)", time_window)
+    if m:
+        amount, unit = m.groups()
+        return (
+            f"({col} >= CURRENT_TIMESTAMP - INTERVAL '{int(amount)} {unit}' "
+            f"AND {col} < CURRENT_TIMESTAMP)"
+        )
+
+    m = re.fullmatch(r"ON:(\d{4}-\d{2}-\d{2})", time_window)
+    if m:
+        d = m.group(1)
+        start = f"('{d}'::date::timestamp AT TIME ZONE '{tz}')"
+        end = f"(({d!r}::date + INTERVAL '1 day')::timestamp AT TIME ZONE '{tz}')"
+        return f"({col} >= {start} AND {col} < {end})"
+
+    m = re.fullmatch(r"FROM:(\d{4}-\d{2}-\d{2}):(\d{4}-\d{2}-\d{2})", time_window)
+    if m:
+        start_date, end_date = m.groups()
+        start = f"('{start_date}'::date::timestamp AT TIME ZONE '{tz}')"
+        end = f"(('{end_date}'::date + INTERVAL '1 day')::timestamp AT TIME ZONE '{tz}')"
+        return f"({col} >= {start} AND {col} < {end})"
+
+    m = re.fullmatch(r"SINCE:(\d{4}-\d{2}-\d{2})", time_window)
+    if m:
+        start = f"('{m.group(1)}'::date::timestamp AT TIME ZONE '{tz}')"
+        return f"({col} >= {start} AND {col} < CURRENT_TIMESTAMP)"
+
+    m = re.fullmatch(r"BEFORE:(\d{4}-\d{2}-\d{2})", time_window)
+    if m:
+        end = f"('{m.group(1)}'::date::timestamp AT TIME ZONE '{tz}')"
+        return f"({col} < {end})"
+
+    raise ValueError(f"Unsupported time-window token: {time_window}")
 
 # ============================================================
 # COUNTY EXTRACTION
@@ -599,6 +547,30 @@ def is_comparison_question(
 # ============================================================
 # INTENT DETECTION
 # ============================================================
+
+def extract_claim_statuses(question: str) -> list[str]:
+    """
+    Extract supported claim statuses explicitly mentioned
+    in the user's question.
+    """
+
+    q = normalize_question(question)
+
+    supported_statuses = [
+        "CREATED",
+        "QUEUED",
+        "RECEIVED",
+    ]
+
+    return [
+        status
+        for status in supported_statuses
+        if re.search(
+            r"\b" + status.lower() + r"\b",
+            q
+        )
+    ]
+
 
 def detect_intent(
     question: str,
@@ -860,18 +832,6 @@ def detect_intent(
         return "CANCELLED_COUNT"
 
     # ========================================================
-    # LAST MONTH / YEAR simple counts
-    # ========================================================
-
-    time_window = extract_time_window(q)
-
-    if ("how many" in q or "number of" in q or "count" in q) and time_window is not None:
-        if time_window == "LAST_MONTH":
-            return "COUNT_LAST_MONTH"
-        if time_window == "LAST_YEAR":
-            return "COUNT_LAST_YEAR"
-
-    # ========================================================
     # TOP COUNTIES
     # ========================================================
 
@@ -1084,6 +1044,15 @@ def detect_intent(
         return "YEARLY_CLAIMS"
 
     # ========================================================
+    # MULTIPLE CLAIM STATUS COUNTS
+    # ========================================================
+
+    requested_statuses = extract_claim_statuses(q)
+
+    if len(requested_statuses) >= 2:
+        return "MULTI_STATUS_COUNT"
+
+    # ========================================================
     # CLAIM STATUS
     # ========================================================
 
@@ -1134,6 +1103,8 @@ def detect_intent(
             "claim amount" in q
             or "claim value" in q
             or "amount per claim" in q
+            or "average cost per claim" in q
+            or "average claim cost" in q
         )
     ):
 
@@ -1152,6 +1123,8 @@ def detect_intent(
             "claim amount" in q
             or "claim value" in q
             or "amount" in q
+            or "claim spend" in q
+            or "claims spend" in q
         )
     ):
 
@@ -1166,6 +1139,12 @@ def detect_intent(
         or "number of claims" in q
         or "claim count" in q
         or "count of claims" in q
+        or "volume of claims" in q
+        or "claims volume" in q
+        or "claim volume" in q
+        or "total claims" in q
+        or "claims received" in q
+        or "claims submitted" in q
     ):
 
         return "COUNT"
@@ -1282,6 +1261,7 @@ def build_sql(
     counties: Optional[list[str]] = None,
     limit: int = 10,
     time_window: Optional[str] = None,
+    statuses: Optional[list[str]] = None,
 ) -> Optional[str]:
 
     if counties is None:
@@ -1302,20 +1282,9 @@ def build_sql(
             + quote_sql_string(county)
         )
 
-    time_filter = ""
-    if time_window:
-        interval_match = re.fullmatch(
-            r"([1-9]\d{0,3}) (minute|hour|day|week|month|year)",
-            time_window,
-        )
-        if interval_match:
-            amount, unit = interval_match.groups()
-            time_filter = (
-                "creation >= NOW() - "
-                f"INTERVAL '{amount} {unit}' "
-                "AND creation <= NOW()"
-            )
-            filters.append(time_filter)
+    time_filter = build_time_predicate(time_window)
+    if time_filter:
+        filters.append(time_filter)
 
     county_filter = (
         "WHERE " + " AND ".join(filters)
@@ -1328,15 +1297,18 @@ def build_sql(
     # ========================================================
 
     if intent == "CLIENTS_MULTIPLE_CLAIMS_SAME_DAY":
-
+        repeated_filters = ["creation IS NOT NULL", "client IS NOT NULL"]
+        if county:
+            repeated_filters.append("county = " + quote_sql_string(county))
+        if time_filter:
+            repeated_filters.append(time_filter)
         return f"""
 SELECT
     client,
     creation::date AS claim_date,
     COUNT(*) AS claim_count
 FROM claims
-WHERE creation IS NOT NULL
-  AND client IS NOT NULL
+WHERE {" AND ".join(repeated_filters)}
 GROUP BY client, creation::date
 HAVING COUNT(*) > 1
 ORDER BY claim_count DESC
@@ -1344,20 +1316,65 @@ LIMIT {limit}
 """.strip()
 
     if intent == "CLIENTS_MULTIPLE_CLAIMS":
-
-        return """
+        repeated_filters = ["client IS NOT NULL"]
+        if county:
+            repeated_filters.append("county = " + quote_sql_string(county))
+        if time_filter:
+            repeated_filters.append(time_filter)
+        return f"""
 WITH client_claim_counts AS (
     SELECT
         client,
         COUNT(*) AS claim_count
     FROM claims
-    WHERE client IS NOT NULL
+    WHERE {" AND ".join(repeated_filters)}
     GROUP BY client
     HAVING COUNT(*) > 1
 )
 SELECT
     COUNT(*) AS clients_with_multiple_claims
 FROM client_claim_counts
+""".strip()
+
+    # ========================================================
+    # MULTIPLE CLAIM STATUS COUNTS
+    # ========================================================
+
+    if intent == "MULTI_STATUS_COUNT":
+
+        allowed_statuses = {
+            "CREATED",
+            "QUEUED",
+            "RECEIVED",
+        }
+
+        statuses = [
+            status.upper()
+            for status in (statuses or [])
+            if status.upper() in allowed_statuses
+        ]
+
+        if len(statuses) < 2:
+            return None
+
+        status_counts = []
+
+        for status in statuses:
+
+            alias = status.lower() + "_count"
+
+            status_counts.append(
+                f"""
+    COUNT(*) FILTER (
+        WHERE claim_status = {quote_sql_string(status)}
+    ) AS {alias}"""
+            )
+
+        return f"""
+SELECT
+    {",".join(status_counts)}
+FROM claims
+{county_filter}
 """.strip()
 
     # ========================================================
@@ -2573,6 +2590,7 @@ def plan_query(
     started = time.perf_counter()
 
     intent = detect_intent(question)
+    statuses = extract_claim_statuses(question)
 
     county = extract_county(question)
 
@@ -2595,10 +2613,13 @@ def plan_query(
     time_window = extract_time_window(question)
     time_aware_intents = {
         "COUNT",
+        "MULTI_STATUS_COUNT",
         "AVERAGE_AMOUNT",
         "TOTAL_AMOUNT",
         "CANCELLED_COUNT",
         "CANCELLED_PERCENTAGE",
+        "CLIENTS_MULTIPLE_CLAIMS",
+        "CLIENTS_MULTIPLE_CLAIMS_SAME_DAY",
     }
     needs_model_reasoning = needs_multi_entity_reasoning(question)
 
@@ -2613,6 +2634,7 @@ def plan_query(
             counties=counties,
             limit=limit,
             time_window=time_window,
+            statuses=statuses,
         )
 
     if sql:

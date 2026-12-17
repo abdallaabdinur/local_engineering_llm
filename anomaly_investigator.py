@@ -1,16 +1,13 @@
-from tools import run_select
-
-
 # ============================================================
 # ANOMALY INVESTIGATOR
 # ============================================================
 
-def execute(sql):
+def _execute(sql, query_executor):
     """
     Execute a controlled analytical query.
     """
     try:
-        return run_select(sql, max_rows=100)
+        return query_executor(sql, max_rows=100)
     except Exception as error:
         return {
             "error": str(error),
@@ -24,10 +21,12 @@ def execute(sql):
 # COUNTY PROFILE
 # ============================================================
 
-def investigate_county(county):
+def investigate_county(county, *, query_executor):
     """
     Build a detailed profile of a suspicious county.
     """
+
+    execute = lambda sql: _execute(sql, query_executor)
 
     county = county.upper().replace("'", "''")
 
@@ -206,10 +205,12 @@ def investigate_county(county):
 # COMPARISON AGAINST NATIONAL DATA
 # ============================================================
 
-def compare_county_to_national(county):
+def compare_county_to_national(county, *, query_executor):
     """
     Compare a suspicious county against the overall database.
     """
+
+    execute = lambda sql: _execute(sql, query_executor)
 
     county = county.upper().replace("'", "''")
 
@@ -300,11 +301,13 @@ def compare_county_to_national(county):
 # CLAIM AMOUNT DISTRIBUTION
 # ============================================================
 
-def analyze_claim_distribution(county):
+def analyze_claim_distribution(county, *, query_executor):
     """
     Determine whether a county's high average claim amount
     is caused by a few extreme claims or a broad distribution.
     """
+
+    execute = lambda sql: _execute(sql, query_executor)
 
     county = county.upper().replace("'", "''")
 

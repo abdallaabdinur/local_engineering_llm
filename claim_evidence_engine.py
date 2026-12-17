@@ -714,6 +714,8 @@ def _build_evidence_package(case):
 def build_evidence_packages(
     county,
     limit=25,
+    *,
+    query_executor,
 ):
     """
     Build investigation evidence packages for a county.
@@ -730,6 +732,7 @@ def build_evidence_packages(
     result = build_claim_cases(
         county,
         limit=limit,
+        query_executor=query_executor,
     )
 
     if result.get("error"):

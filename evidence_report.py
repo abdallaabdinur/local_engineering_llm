@@ -22,8 +22,11 @@ def _rows(result):
     ]
 
 
-def build_evidence_report(county):
-    evidence = investigate_evidence(county)
+def build_evidence_report(county, *, query_executor):
+    """Build a report using the validated query executor supplied by MCP."""
+    if query_executor is None or not callable(query_executor):
+        raise RuntimeError("build_evidence_report requires an MCP query_executor.")
+    evidence = investigate_evidence(county, query_executor=query_executor)
 
     summary = evidence.get("summary", {})
     raw_evidence = evidence.get("evidence", {})

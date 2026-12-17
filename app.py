@@ -6,7 +6,7 @@ import pandas as pd
 import plotly.express as px
 
 from agent import ask_agent
-from tools import list_tables, run_select
+from mcp_client import mcp_list_tables, mcp_run_select
 from visualization import visualize_result
 from investigation_workflow import build_investigation_cases
 from anomaly_investigator import (
@@ -172,7 +172,7 @@ def get_dashboard_data():
     # TOTAL CLAIMS
     # ========================================================
 
-    result = run_select(
+    result = mcp_run_select(
         """
         SELECT COUNT(*) AS total_claims
         FROM claims
@@ -188,7 +188,7 @@ def get_dashboard_data():
     # TOTAL CLAIM AMOUNT
     # ========================================================
 
-    result = run_select(
+    result = mcp_run_select(
         """
         SELECT
             COALESCE(SUM(claim_amount), 0)
@@ -206,7 +206,7 @@ def get_dashboard_data():
     # CANCELLED CLAIMS
     # ========================================================
 
-    result = run_select(
+    result = mcp_run_select(
         """
         SELECT COUNT(*) AS cancelled_claims
         FROM claims
@@ -223,7 +223,7 @@ def get_dashboard_data():
     # CANCELLATION RATE
     # ========================================================
 
-    result = run_select(
+    result = mcp_run_select(
         """
         SELECT
             COUNT(*) AS total_claims,
@@ -256,7 +256,7 @@ def get_dashboard_data():
     # COUNTY CLAIMS
     # ========================================================
 
-    result = run_select(
+    result = mcp_run_select(
         """
         SELECT
             county,
@@ -277,7 +277,7 @@ def get_dashboard_data():
     # COUNTY CLAIM AMOUNTS
     # ========================================================
 
-    result = run_select(
+    result = mcp_run_select(
         """
         SELECT
             county,
@@ -299,7 +299,7 @@ def get_dashboard_data():
     # MONTHLY CLAIMS
     # ========================================================
 
-    result = run_select(
+    result = mcp_run_select(
         """
         SELECT
             TO_CHAR(creation, 'YYYY-MM')
@@ -321,7 +321,7 @@ def get_dashboard_data():
     # MONTHLY CLAIM AMOUNTS
     # ========================================================
 
-    result = run_select(
+    result = mcp_run_select(
         """
         SELECT
             TO_CHAR(creation, 'YYYY-MM')
@@ -344,7 +344,7 @@ def get_dashboard_data():
     # INSURERS
     # ========================================================
 
-    result = run_select(
+    result = mcp_run_select(
         """
         SELECT
             insurer,
@@ -366,7 +366,7 @@ def get_dashboard_data():
     # INSURER AMOUNTS
     # ========================================================
 
-    result = run_select(
+    result = mcp_run_select(
         """
         SELECT
             insurer,
@@ -389,7 +389,7 @@ def get_dashboard_data():
     # CLAIM TYPES
     # ========================================================
 
-    result = run_select(
+    result = mcp_run_select(
         """
         SELECT
             claim_type,
@@ -410,7 +410,7 @@ def get_dashboard_data():
     # CLAIM STATUS
     # ========================================================
 
-    result = run_select(
+    result = mcp_run_select(
         """
         SELECT
             claim_status,
@@ -431,7 +431,7 @@ def get_dashboard_data():
     # FACILITIES
     # ========================================================
 
-    result = run_select(
+    result = mcp_run_select(
         """
         SELECT
             facility,
@@ -457,7 +457,7 @@ def get_dashboard_data():
 def get_live_feed(limit=25):
     """Read the newest generated claims directly from PostgreSQL."""
 
-    recent = run_select(
+    recent = mcp_run_select(
         f"""
         SELECT
             claim_id,
@@ -480,7 +480,7 @@ def get_live_feed(limit=25):
     if recent.get("error"):
         raise RuntimeError(recent["error"])
 
-    activity = run_select(
+    activity = mcp_run_select(
         """
         SELECT
             COUNT(*) FILTER (
@@ -617,7 +617,7 @@ with st.sidebar:
 
     try:
 
-        tables = list_tables()
+        tables = mcp_list_tables()
 
         st.success(
             "PostgreSQL connected"
@@ -877,6 +877,7 @@ if build_submitted:
             investigation_result = build_investigation_cases(
                 selected_county,
                 limit=case_limit,
+                query_executor=mcp_run_select,
             )
 
         st.session_state.investigation_result = investigation_result
@@ -994,17 +995,17 @@ if analysis_submitted:
             if analysis_mode == "Robust county anomaly ranking":
                 advanced_result = {
                     "mode": analysis_mode,
-                    "data": analyze_county_anomalies(),
+                    "data": analyze_county_anomalies(query_executor=mcp_run_select),
                 }
             elif analysis_mode == "Peer-normalized claim scoring":
                 advanced_result = {
                     "mode": analysis_mode,
-                    "data": analyze_peer_claims(),
+                    "data": analyze_peer_claims(query_executor=mcp_run_select),
                 }
             elif analysis_mode == "Temporal anomaly detection":
                 advanced_result = {
                     "mode": analysis_mode,
-                    "data": analyze_temporal_anomalies(),
+                    "data": analyze_temporal_anomalies(query_executor=mcp_run_select),
                 }
             elif analysis_mode == "Isolation Forest + LOF claim scoring":
                 advanced_result = {

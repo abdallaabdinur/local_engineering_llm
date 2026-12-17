@@ -195,7 +195,7 @@ def _deduplicate(items):
     return result
 
 
-def decide_claims(county, limit=25):
+def decide_claims(county, limit=25, *, query_executor):
     """
     Combine claim-level investigation evidence
     with statistical benchmark evidence.
@@ -223,6 +223,7 @@ def decide_claims(county, limit=25):
     investigation = investigate_claims(
         county,
         limit=limit,
+        query_executor=query_executor,
     )
 
     if investigation.get("error"):
@@ -230,6 +231,7 @@ def decide_claims(county, limit=25):
 
     benchmark = benchmark_county(
         county,
+        query_executor=query_executor,
     )
 
     if benchmark.get("error"):

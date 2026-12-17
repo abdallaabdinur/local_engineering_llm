@@ -1,7 +1,6 @@
 import math
 from datetime import datetime
 
-from tools import run_select
 from anomaly_investigator import analyze_claim_distribution
 
 
@@ -29,7 +28,7 @@ def _safe_float(value, default=0.0):
         return default
 
 
-def investigate_county(county):
+def investigate_county(county, *, query_executor):
     """
     Perform a multi-dimensional investigation of an anomalous county.
 
@@ -42,7 +41,7 @@ def investigate_county(county):
     # 1. Distribution analysis
     # ---------------------------------------------------------
 
-    distribution = analyze_claim_distribution(county)
+    distribution = analyze_claim_distribution(county, query_executor=query_executor)
 
     quantiles = _first_row(
         distribution.get("quantiles")
@@ -52,7 +51,7 @@ def investigate_county(county):
     # 2. Overall county metrics
     # ---------------------------------------------------------
 
-    overview = run_select(
+    overview = query_executor(
         """
         SELECT
             COUNT(*) AS claim_count,
@@ -77,7 +76,7 @@ def investigate_county(county):
     # 3. National comparison
     # ---------------------------------------------------------
 
-    national = run_select(
+    national = query_executor(
         f"""
         SELECT
             COUNT(*) AS national_claim_count,
@@ -109,7 +108,7 @@ def investigate_county(county):
     # 4. Concentration by insurer
     # ---------------------------------------------------------
 
-    insurers = run_select(
+    insurers = query_executor(
         f"""
         SELECT
             insurer,
@@ -130,7 +129,7 @@ def investigate_county(county):
     # 5. Concentration by facility
     # ---------------------------------------------------------
 
-    facilities = run_select(
+    facilities = query_executor(
         f"""
         SELECT
             facility,
@@ -151,7 +150,7 @@ def investigate_county(county):
     # 6. Claim type concentration
     # ---------------------------------------------------------
 
-    claim_types = run_select(
+    claim_types = query_executor(
         f"""
         SELECT
             claim_type,
@@ -172,7 +171,7 @@ def investigate_county(county):
     # 7. Temporal concentration
     # ---------------------------------------------------------
 
-    monthly = run_select(
+    monthly = query_executor(
         f"""
         SELECT
             DATE_TRUNC(
@@ -196,7 +195,7 @@ def investigate_county(county):
     # 8. Positive-amount concentration
     # ---------------------------------------------------------
 
-    positive = run_select(
+    positive = query_executor(
         f"""
         SELECT
             COUNT(*) AS positive_claims,

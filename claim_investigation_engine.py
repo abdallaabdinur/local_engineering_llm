@@ -1,4 +1,4 @@
-from tools import run_select
+
 
 
 def _rows(result):
@@ -17,7 +17,7 @@ def _rows(result):
     ]
 
 
-def investigate_claims(county, limit=25):
+def investigate_claims(county, limit=25, *, query_executor):
     """
     Rank individual claims within a county by investigation priority.
 
@@ -227,9 +227,7 @@ def investigate_claims(county, limit=25):
     # 3. Execute query
     # ---------------------------------------------------------
 
-    result = run_select(
-        claims_sql
-    )
+    result = query_executor(claims_sql, max_rows=max(1, min(int(limit), 1000)))
 
     # If the database layer returned an error,
     # return an empty investigation result rather than

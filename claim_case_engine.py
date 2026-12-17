@@ -205,7 +205,7 @@ def _build_case(claim, county):
     }
 
 
-def build_claim_cases(county, limit=25):
+def build_claim_cases(county, limit=25, *, query_executor):
     """
     Build auditable investigation cases for a county.
 
@@ -224,6 +224,7 @@ def build_claim_cases(county, limit=25):
     decision_result = decide_claims(
         county,
         limit=limit,
+        query_executor=query_executor,
     )
 
     if not decision_result:
@@ -331,7 +332,7 @@ def build_claim_cases(county, limit=25):
     }
 
 
-def get_critical_cases(county, limit=25):
+def get_critical_cases(county, limit=25, *, query_executor):
     """
     Return only CRITICAL investigation cases.
     """
@@ -339,6 +340,7 @@ def get_critical_cases(county, limit=25):
     result = build_claim_cases(
         county,
         limit=limit,
+        query_executor=query_executor,
     )
 
     if result.get("error"):
@@ -370,6 +372,8 @@ def get_critical_cases(county, limit=25):
 def get_investigation_queue(
     county,
     limit=25,
+    *,
+    query_executor,
 ):
     """
     Return cases ordered by investigation priority.
@@ -381,6 +385,7 @@ def get_investigation_queue(
     result = build_claim_cases(
         county,
         limit=limit,
+        query_executor=query_executor,
     )
 
     if result.get("error"):

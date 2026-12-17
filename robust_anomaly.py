@@ -8,9 +8,19 @@ from __future__ import annotations
 
 import math
 from statistics import median
-from typing import Any
+from typing import Any, Callable
 
-from tools import run_select
+QueryExecutor = Callable[..., dict[str, Any]]
+
+
+def _require_query_executor(query_executor: QueryExecutor | None) -> QueryExecutor:
+    """Require a validated SQL executor supplied by the MCP server."""
+    if query_executor is None or not callable(query_executor):
+        raise RuntimeError(
+            "A query_executor must be supplied by the MCP server. "
+            "Direct database access from robust_anomaly.py is disabled."
+        )
+    return query_executor
 
 
 MIN_COUNTY_CLAIMS = 30
@@ -160,12 +170,15 @@ def _severity(score: float) -> str:
 def analyze_county_anomalies(
     minimum_claims: int = MIN_COUNTY_CLAIMS,
     limit: int = 25,
+    *,
+    query_executor: QueryExecutor | None = None,
 ) -> dict[str, Any]:
     """Rank counties using robust two-part monetary features."""
 
+    query_executor = _require_query_executor(query_executor)
     minimum_claims = max(int(minimum_claims), 1)
     limit = min(max(int(limit), 1), 100)
-    result = run_select(
+    result = query_executor(
         FEATURE_SQL.replace("%s", str(minimum_claims)),
         max_rows=1000,
     )
@@ -273,12 +286,15 @@ def analyze_county_anomalies(
 def analyze_peer_claims(
     minimum_peer_claims: int = 30,
     limit: int = 50,
+    *,
+    query_executor: QueryExecutor | None = None,
 ) -> dict[str, Any]:
     """Find claims unusually high for their type/facility-level peer group."""
 
+    query_executor = _require_query_executor(query_executor)
     minimum_peer_claims = max(int(minimum_peer_claims), 3)
     limit = min(max(int(limit), 1), 200)
-    result = run_select(
+    result = query_executor(
         PEER_CLAIM_SQL.replace("%s", str(minimum_peer_claims), 1)
         .replace("%s", str(limit), 1),
         max_rows=limit,
@@ -305,12 +321,15 @@ def analyze_peer_claims(
 def analyze_temporal_anomalies(
     minimum_history: int = 3,
     limit: int = 50,
+    *,
+    query_executor: QueryExecutor | None = None,
 ) -> dict[str, Any]:
     """Find county-month spikes against each county's prior-month baseline."""
 
+    query_executor = _require_query_executor(query_executor)
     minimum_history = max(int(minimum_history), 2)
     limit = min(max(int(limit), 1), 200)
-    result = run_select(MONTHLY_FEATURE_SQL, max_rows=10000)
+    result = query_executor(MONTHLY_FEATURE_SQL, max_rows=10000)
 
     if isinstance(result, dict) and result.get("error"):
         return {

@@ -11,25 +11,20 @@ from dotenv import load_dotenv
 from openai import OpenAI
 
 from tools import (
-    run_select,
-    explain_query,
     EXPLAIN_COST_THRESHOLD,
     validate_sql as validate_read_only_sql,
-)
-
-from query_engine import (
-    COMPLEXITY_API_KEY,
-    COMPLEXITY_BASE_URL,
-    COMPLEXITY_MODEL,
-    plan_query,
-    extract_time_window,
-    get_cached_result,
-    cache_result,
 )
 
 from mcp_client import (
     mcp_run_select,
     mcp_explain_query,
+)
+
+from query_engine import (
+    plan_query,
+    extract_time_window,
+    get_cached_result,
+    cache_result,
 )
 
 from metrics import (
@@ -93,24 +88,9 @@ LLM_TIMEOUT = float(
     )
 )
 
-REMOTE_SQL_MODEL = os.getenv(
-    "REMOTE_SQL_MODEL",
-    COMPLEXITY_MODEL,
-)
-
-REMOTE_SQL_MAX_TOKENS = int(
-    os.getenv(
-        "REMOTE_SQL_MAX_TOKENS",
-        "1200",
-    )
-)
-
-REMOTE_SQL_TIMEOUT = float(
-    os.getenv(
-        "REMOTE_SQL_TIMEOUT",
-        "30",
-    )
-)
+# Local-only mode: all LLM requests use the Ollama client above.
+# No remote SQL-generation client or provider is initialized.
+LOCAL_ONLY = True
 
 
 # ============================================================
@@ -191,79 +171,39 @@ client = OpenAI(
     api_key="ollama",
 )
 
-_remote_sql_client = None
-
-
-def _get_remote_sql_client():
-    global _remote_sql_client
-
-    if _remote_sql_client is not None:
-        return _remote_sql_client
-
-    if not COMPLEXITY_API_KEY:
-        return None
-
-    client_kwargs = {
-        "api_key": COMPLEXITY_API_KEY,
-    }
-
-    if COMPLEXITY_BASE_URL:
-        client_kwargs["base_url"] = COMPLEXITY_BASE_URL
-
-    _remote_sql_client = OpenAI(**client_kwargs)
-    return _remote_sql_client
-
 logger = logging.getLogger(
     "claims_agent.agent"
 )
 
 
 # ============================================================
-# DATABASE ACCESS THROUGH MCP
+# DATABASE ACCESS THROUGH MCP ONLY
 # ============================================================
-# All database execution and EXPLAIN calls go through the MCP
-# server (mcp_server.py). Set USE_MCP=false in .env to fall back
-# to calling tools.py directly, e.g. for debugging.
+# The agent must never call tools.py database functions directly.
+# The MCP server owns the database-facing execution layer.
 
-USE_MCP = os.getenv(
-    "USE_MCP",
-    "true",
-).strip().lower() in {"1", "true", "yes", "on"}
+USE_MCP = os.getenv("USE_MCP", "true").strip().lower() in {
+    "1", "true", "yes", "on"
+}
 
 
 def db_run_select(sql):
-    """
-    Run a read-only query. Goes through the MCP execute_sql tool.
-
-    Transport or protocol failures are returned as a non-repairable
-    error dict so they do not trigger the LLM SQL-repair loop. Real
-    PostgreSQL errors still come back from the tool in the result
-    dict with their original "repairable" flag.
-    """
-
+    """Execute a read-only SQL query through the MCP execute_sql tool."""
     if not USE_MCP:
-        return run_select(sql)
+        raise RuntimeError(
+            "USE_MCP is disabled. Direct database access is prohibited."
+        )
 
-    try:
-        logger.info("MCP tool call: execute_sql")
-        return mcp_run_select(sql)
-
-    except Exception as error:
-        logger.exception("MCP execute_sql failed")
-        return {
-            "error": f"MCP execute_sql failed: {error}",
-            "columns": [],
-            "rows": [],
-            "row_count": 0,
-            "repairable": False,
-        }
+    logger.info("MCP tool call: execute_sql")
+    return mcp_run_select(sql)
 
 
 def db_explain_query(sql):
-    """Get the query plan estimate. Goes through the MCP explain_sql tool."""
-
+    """Retrieve a query plan through the MCP explain_sql tool."""
     if not USE_MCP:
-        return explain_query(sql)
+        raise RuntimeError(
+            "USE_MCP is disabled. Direct database access is prohibited."
+        )
 
     logger.info("MCP tool call: explain_sql")
     return mcp_explain_query(sql)
@@ -607,193 +547,168 @@ def normalize_text(
     return text
 
 
-def is_greeting(
-    question: str,
-) -> bool:
-
+def strip_leading_greeting(question: str) -> str:
+    """Remove a polite opening without discarding the actual request."""
     q = normalize_text(question)
-
-    greetings = [
-        "hi",
-        "hello",
-        "hey",
-        "good morning",
-        "good afternoon",
-        "good evening",
-        "morning",
-        "afternoon",
-        "evening",
-        "how are you",
-        "how are you doing",
-        "what's up",
-        "whats up",
-    ]
-
-    if q in greetings:
-        return True
-
-    for greeting in greetings:
-
-        if q.startswith(
-            greeting + " "
-        ):
-
-            return True
-
-    return False
+    greeting_pattern = (
+        r"^(?:hi|hello|hey|good morning|good afternoon|good evening|"
+        r"morning|afternoon|evening)(?:\s+there)?[\s,!:;.-]+"
+    )
+    return re.sub(greeting_pattern, "", q, count=1, flags=re.IGNORECASE).strip()
 
 
-def is_goodbye(
-    question: str,
-) -> bool:
-
+def strip_leading_greeting(question: str) -> str:
+    """Remove a polite opening without discarding the actual request."""
     q = normalize_text(question)
-
-    return q in [
-        "bye",
-        "goodbye",
-        "see you",
-        "exit",
-        "quit",
-    ]
+    greeting_pattern = (
+        r"^(?:hi|hello|hey|good morning|good afternoon|good evening|"
+        r"morning|afternoon|evening)(?:\s+there)?[\s,!:;.-]+"
+    )
+    return re.sub(greeting_pattern, "", q, count=1, flags=re.IGNORECASE).strip()
 
 
-def looks_like_database_question(
-    question: str,
-) -> bool:
+def is_greeting(question: str) -> bool:
+    """True only when the whole message is a greeting, not a greeting plus a query."""
+    q = normalize_text(question).strip(" ,.!?;:")
+    greetings = {
+        "hi", "hello", "hey", "good morning", "good afternoon",
+        "good evening", "morning", "afternoon", "evening",
+        "how are you", "how are you doing", "what's up", "whats up",
+    }
+    return q in greetings
 
-    q = normalize_text(question)
 
+def is_goodbye(question: str) -> bool:
+    q = normalize_text(question).strip(" ,.!?;:")
+    return q in {"bye", "goodbye", "see you", "exit", "quit"}
+
+
+def looks_like_database_question(question: str) -> bool:
+    q = normalize_text(strip_leading_greeting(question))
     if not q:
         return False
 
-    database_terms = [
-
-        # Claims
-        "claim",
-        "claims",
-        "claim amount",
-        "claim count",
-        "claim status",
-        "claim type",
-        "claim subtype",
-
-        # Database entities
-        "county",
-        "counties",
-        "facility",
-        "facilities",
-        "insurer",
-        "insurers",
-        "scheme",
-
-        # Database operations
-        "how many",
-        "number of",
-        "count of",
-        "total",
-        "sum",
-        "average",
-        "mean",
-        "median",
-        "percentage",
-        "percent",
-        "rate",
-
-        # Rankings
-        "top",
-        "bottom",
-        "highest",
-        "lowest",
-        "most",
-        "least",
-
-        # Data analysis
-        "compare",
-        "comparison",
-        "versus",
-        " vs ",
-        "anomaly",
-        "anomalies",
-        "outlier",
-        "outliers",
-        "unusual pattern",
-        "suspicious pattern",
-
-        # Database fields
-        "cancelled",
-        "canceled",
-        "cancellation",
-        "diagnosis",
-        "diagnoses",
-        "intervention",
-        "facility level",
-        "sub county",
-
-        # Temporal analytics
-        "created each month",
-        "created each year",
-        "monthly claims",
-        "yearly claims",
-    ]
-
-    explicit_database_phrases = [
-        "in the database",
-        "from the database",
-        "in our data",
-        "from our data",
-        "in the claims data",
-        "from the claims data",
-        "show me the data",
-        "query the database",
-    ]
-
-    if any(
-        phrase in q
-        for phrase in explicit_database_phrases
-    ):
+    # Strong domain terms are matched as whole words, avoiding substring
+    # collisions such as "top" matching "topic".
+    domain_patterns = (
+        r"\bclaims?\b", r"\bclaim\s+(?:amount|count|status|type|subtype)\b",
+        r"\bcounties\b", r"\bcounty\b", r"\bfacilit(?:y|ies)\b",
+        r"\binsurers?\b", r"\bschemes?\b", r"\bclients?\b",
+        r"\bmembers?\b", r"\bpatients?\b", r"\bdiagnos(?:is|es)\b",
+        r"\binterventions?\b", r"\bcancell?ations?\b", r"\bcancell?ed\b",
+        r"\banomal(?:y|ies)\b", r"\boutliers?\b",
+    )
+    if any(re.search(pattern, q) for pattern in domain_patterns):
         return True
 
-    if any(
-        term in q
-        for term in database_terms
-    ):
+    explicit_database_phrases = (
+        "in the database", "from the database", "in our data",
+        "from our data", "in the claims data", "from the claims data",
+        "show me the data", "query the database",
+    )
+    if any(phrase in q for phrase in explicit_database_phrases):
         return True
 
+    # Operation-only requests are database requests only when paired with
+    # a recognizable data noun, preventing generic phrases like "top topic".
+    operation_patterns = (
+        r"\bhow many\b", r"\bnumber of\b", r"\bcount of\b",
+        r"\b(?:total|sum|average|mean|median|percentage|percent|rate)\b",
+        r"\b(?:top|bottom|highest|lowest|most|least|rank(?:ing)?)\b",
+        r"\b(?:compare|comparison|versus|vs\.?|analy[sz]e)\b",
+        r"\b(?:monthly|yearly|annual)\b",
+    )
+    data_noun = re.search(
+        r"\b(?:data|records?|volume|claims?|facilities|counties|clients|members|patients)\b",
+        q,
+    )
+    return bool(data_noun and any(re.search(p, q) for p in operation_patterns))
+
+
+def is_database_follow_up(question: str, conversation_history=None) -> bool:
+    """Route short elliptical follow-ups to the database planner when the
+    immediately preceding exchange was about claims data."""
+    q = normalize_text(strip_leading_greeting(question))
+    if not q or not conversation_history:
+        return False
+
+    follow_up_patterns = (
+        r"^(?:and\s+)?(?:what about|how about)\s+(?:yesterday|today|this week|last week|last month|this month|last year|this year)\??$",
+        r"^(?:and\s+)?(?:yesterday|today|this week|last week|last month|this month|last year|this year)\??$",
+        r"^(?:what about|how about)\s+(?:the )?(?:last|past|previous)\s+(?:\d+|a|an|one|two|three|four|five|six|seven|eight|nine|ten)\s+(?:minutes?|hours?|days?|weeks?|months?|years?)\??$",
+    )
+    if not any(re.search(p, q) for p in follow_up_patterns):
+        return False
+
+    recent = conversation_history[-8:]
+    for item in reversed(recent):
+        if not isinstance(item, dict):
+            continue
+        content = normalize_text(item.get("content", ""))
+        if item.get("role") == "user":
+            return looks_like_database_question(content)
     return False
 
 
-def classify_request(
-    question: str,
-) -> str:
+def resolve_database_follow_up(question: str, conversation_history=None) -> str:
+    """Turn a temporal follow-up such as 'What about yesterday?' into a
+    standalone question by carrying forward the previous database request."""
+    q = normalize_text(question).strip(" ?.!,")
+    if not conversation_history:
+        return question
 
-    """
-    High-level routing decision.
+    period_patterns = (
+        r"\b(today|yesterday|this week|last week|this month|last month|this year|last year)\b",
+        r"\b(?:last|past|previous)\s+(?:\d+|a|an|one|two|three|four|five|six|seven|eight|nine|ten)\s+(?:minutes?|hours?|days?|weeks?|months?|years?)\b",
+    )
+    follow_up_period = None
+    for pattern in period_patterns:
+        match = re.search(pattern, q)
+        if match:
+            follow_up_period = match.group(0)
+            break
+    if not follow_up_period:
+        return question
 
-    Returns:
+    previous_question = None
+    for item in reversed(conversation_history[-8:]):
+        if isinstance(item, dict) and item.get("role") == "user":
+            previous_question = str(item.get("content", "")).strip()
+            break
+    if not previous_question or not looks_like_database_question(previous_question):
+        return question
 
-        CONVERSATION
-        GENERAL
-        DATABASE
-    """
+    prior_period_pattern = (
+        r"\b(?:today|yesterday|this week|last week|this month|last month|this year|last year|"
+        r"(?:last|past|previous)\s+(?:\d+|a|an|one|two|three|four|five|six|seven|eight|nine|ten)\s+"
+        r"(?:minutes?|hours?|days?|weeks?|months?|years?))\b"
+    )
+    if re.search(prior_period_pattern, previous_question, flags=re.IGNORECASE):
+        resolved = re.sub(prior_period_pattern, follow_up_period, previous_question, count=1, flags=re.IGNORECASE)
+    else:
+        resolved = previous_question.rstrip(" ?.!,") + " " + follow_up_period
 
+    logger.info("Resolved database follow-up: %r -> %r", question, resolved)
+    return resolved
+
+
+def classify_request(question: str, conversation_history=None) -> str:
+    """High-level routing: CONVERSATION, GENERAL, DATABASE, or EMPTY."""
     q = normalize_text(question)
-
     if not q:
         return "EMPTY"
 
-    if is_greeting(q):
-
-        return "CONVERSATION"
-
-    if is_goodbye(q):
-
-        return "CONVERSATION"
-
-    if looks_like_database_question(q):
-
+    # A greeting followed by a substantive request must not be swallowed
+    # by the conversation route.
+    q_without_greeting = strip_leading_greeting(q)
+    if q_without_greeting and looks_like_database_question(q_without_greeting):
         return "DATABASE"
-
+    if is_database_follow_up(q_without_greeting or q, conversation_history):
+        return "DATABASE"
+    if is_greeting(q) or is_goodbye(q):
+        return "CONVERSATION"
+    if looks_like_database_question(q):
+        return "DATABASE"
     return "GENERAL"
 
 
@@ -1630,104 +1545,75 @@ def generate_sql_multi_step(
     question,
     conversation_history=None,
 ):
+    """Generate complex SQL using the local Ollama model only.
 
-    remote_client = _get_remote_sql_client()
-
-    if remote_client is None:
-        raise RuntimeError(
-            "Complex-query SQL generation requires an API key. "
-            "Set COMPLEXITY_API_KEY, GROQ_API_KEY, or OPENAI_API_KEY."
-        )
-
+    The same local model used for ordinary SQL generation is given a
+    more explicit multi-step planning instruction, and its output is
+    checked by the existing read-only validator and local SQL reviewer.
+    """
     messages = [
         {
             "role": "system",
-            "content": SQL_SYSTEM_PROMPT,
+            "content": (
+                SQL_SYSTEM_PROMPT
+                + "\n\nFor this complex request, first identify the required "
+                  "metrics, filters, joins, grouping, and ordering. Then "
+                  "produce one complete PostgreSQL SELECT query. Do not "
+                  "include explanations or multiple alternatives. Use only "
+                  "tables and columns present in the supplied schema context."
+            ),
         }
     ]
 
     for item in (conversation_history or [])[-6:]:
         role = item.get("role")
         content = item.get("content")
-
         if role in ("user", "assistant") and content:
-            messages.append(
-                {
-                    "role": role,
-                    "content": str(content),
-                }
-            )
+            messages.append({"role": role, "content": str(content)})
 
-    messages.append(
-        {
-            "role": "user",
-            "content": question,
-        }
-    )
+    messages.append({"role": "user", "content": question})
 
+    # Two local attempts are allowed: the second includes the local
+    # reviewer's rejection so the model can correct its SQL.
     for attempt in range(2):
-        response = remote_client.chat.completions.create(
-            model=REMOTE_SQL_MODEL,
+        content = llm_chat(
             messages=messages,
-            max_tokens=REMOTE_SQL_MAX_TOKENS,
+            max_tokens=max(MAX_SQL_TOKENS, 1600),
             temperature=0,
-            timeout=REMOTE_SQL_TIMEOUT,
         )
 
-        if not response.choices:
-            raise ValueError("The API returned no SQL-generation choices.")
-
-        choice = response.choices[0]
-        if choice.finish_reason == "length":
-            raise ValueError(
-                "The API truncated its SQL output. Increase REMOTE_SQL_MAX_TOKENS."
-            )
-
-        content = choice.message.content or ""
         sql = extract_sql(content)
-
         if not sql:
-            raise ValueError(
-                "The API did not generate a valid SQL query."
-            )
+            raise ValueError("The local model did not generate a valid SQL query.")
 
         sql = validate_read_only_sql(
             validate_sql(normalize_sql(sql))
         )
 
         try:
-            sql = confirm_sql_locally(
-                question,
-                sql,
-            )
+            sql = confirm_sql_locally(question, sql)
         except ValueError as error:
             if attempt == 1:
                 raise
-
             messages.extend(
                 [
-                    {
-                        "role": "assistant",
-                        "content": sql,
-                    },
+                    {"role": "assistant", "content": sql},
                     {
                         "role": "user",
                         "content": (
-                            "The local SQL reviewer rejected that candidate: "
-                            f"{error}\nRevise the query to address the critique. "
-                            "Return one complete read-only SQL query only."
+                            "The local SQL reviewer rejected this candidate: "
+                            f"{error}\nRevise the query to address the issue. "
+                            "Return one complete read-only PostgreSQL SELECT query only."
                         ),
                     },
                 ]
             )
             continue
 
-        logger.info(
-            "Complex SQL generated by API and approved locally"
-        )
+        logger.info("Complex SQL generated and reviewed locally with Ollama model %s", MODEL)
         return sql
 
-    raise ValueError("The API could not produce locally approved SQL.")
+    raise ValueError("The local model could not produce SQL approved by the local reviewer.")
 
 
 # ============================================================
@@ -2068,12 +1954,19 @@ def ask_agent(
         question
     ).strip()
 
+    original_question = question
+    question = resolve_database_follow_up(
+        question,
+        conversation_history,
+    )
+
     # ========================================================
     # STEP 1: HIGH-LEVEL REQUEST ROUTING
     # ========================================================
 
     request_type = classify_request(
-        question
+        question,
+        conversation_history,
     )
 
     logger.info(

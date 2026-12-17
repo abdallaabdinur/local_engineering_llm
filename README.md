@@ -1,172 +1,231 @@
-# Claims Intelligence — Local Agent
+# Local AI Claims Intelligence System
 
-Minimal setup steps to run and test locally.
+A locally operated health-insurance claims intelligence application that combines PostgreSQL, a Streamlit interface, local language-model processing, and a Model Context Protocol (MCP) server for controlled analytical database access.
 
-Prerequisites:
-- Python 3.10+
-- PostgreSQL accessible with a `claims_db` database
+The application is designed to help users explore claims data, identify patterns and anomalies, investigate claims, and generate evidence-oriented analytical outputs.
 
-Setup:
+## Key capabilities
 
-1. Create and activate a virtual environment
+- Natural-language interaction with claims data.
+- SQL generation and analytical query execution.
+- Claims investigation and evidence-building workflows.
+- County, facility, status, and other claims-data analysis.
+- Anomaly-detection and analytical feature modules.
+- A Streamlit user interface.
+- MCP-mediated access to PostgreSQL for analytical/read queries.
+- Local LLM integration through Ollama.
 
-```bash
-python -m venv .venv
-source .venv/bin/activate
+> **Architecture note:** Query complexity assessment, intent recognition, and query routing are handled locally by the application. The system does not require external API-integrated agents for complexity scoring. The exact implementation of each routing and scoring component is defined by the application code.
+
+## Architecture
+
+The intended analytical/read-query path is:
+
+```text
+Streamlit (app.py)
+        |
+        v
+Agent and feature modules
+(agent.py and supporting engines)
+        |
+        v
+MCP client (mcp_client.py)
+        |
+        v
+MCP server (mcp_server.py)
+        |
+        v
+Database functions (tools.py)
+        |
+        v
+PostgreSQL (claims_db)
 ```
 
-2. Install dependencies
+The MCP server exposes controlled database operations, including schema discovery, SQL validation, query execution, and query explanation. Analytical modules receive a query executor and use the MCP client to request database reads.
+
+### Separate claims-generation path
+
+The claims generator is separate from the analytical read-query path. The `agentfor.py` module is used to generate and insert claims into PostgreSQL. Its direct database write behaviour is intentional and should not be confused with the MCP-mediated analytical query path.
+
+### Local language model
+
+The application can communicate with a local Ollama model through Ollama's OpenAI-compatible API endpoint. The OpenAI Python SDK is used as a client library for that local endpoint; its presence does **not** mean that the application must call OpenAI-hosted services.
+
+Example local configuration:
+
+- Ollama endpoint: `http://localhost:11434/v1`
+- Model example: `qwen3.5:4b`
+
+The model name and endpoint must match the local Ollama installation and the configuration read by the application.
+
+## Technology stack
+
+- **Python** — application and analytical logic
+- **Streamlit** — user interface
+- **PostgreSQL** — claims database
+- **MCP** — controlled interface between analytical modules and database operations
+- **Ollama** — local model serving
+- **Qwen** — example local language model
+- **Pandas and Plotly** — data handling and visualisation
+- **SQLGlot** — SQL parsing and validation support
+- **scikit-learn** — anomaly detection and machine-learning utilities
+- **FastAPI and Uvicorn** — API components
+- **SQLite** — local investigation/workflow persistence where used by the application
+- **Redis** — optional caching or distributed storage when configured
+
+## Important project files
+
+| File | Purpose |
+|---|---|
+| `app.py` | Streamlit application entry point |
+| `agent.py` | Main natural-language claims agent |
+| `query_engine.py` | Query intent, interpretation, and SQL-generation logic |
+| `mcp_client.py` | Connects application modules to the MCP server |
+| `mcp_server.py` | Exposes controlled database tools through MCP |
+| `tools.py` | Database functions used by the MCP server |
+| `agentfor.py` | Claims generation and database insertion |
+| `robust_anomaly.py` | Robust claims anomaly-analysis functions |
+| `advanced_anomaly.py` | Advanced anomaly-analysis functionality |
+| `anomaly_investigator.py` | Anomaly investigation support |
+| `benchmark_engine.py` | Benchmark analysis |
+| `claim_investigation_engine.py` | Claim investigation logic |
+| `claim_case_engine.py` | Claim case construction |
+| `claim_decision_engine.py` | Claim decision workflow |
+| `claim_evidence_engine.py` | Evidence package construction |
+| `investigation_workflow.py` | Investigation workflow orchestration |
+| `investigation_repository.py` | Local investigation persistence |
+
+The table describes the roles of key modules; individual modules and available features may evolve as the project changes.
+
+## Requirements
+
+- Linux, macOS, or Windows with the required services installed.
+- Python version compatible with the dependencies in `requirements.txt`.
+- PostgreSQL.
+- Ollama, if using the local LLM functionality.
+- The configured local model downloaded in Ollama.
+- MCP Python package and its dependencies, installed through `requirements.txt`.
+
+## Setup
+
+### 1. Clone the repository
 
 ```bash
+git clone <YOUR_REPOSITORY_URL>
+cd <REPOSITORY_DIRECTORY>
+```
+
+Replace the placeholders with your repository URL and directory.
+
+### 2. Create and activate a virtual environment
+
+```bash
+python3 -m venv venv
+source venv/bin/activate
+```
+
+On Windows PowerShell:
+
+```powershell
+venv\Scripts\Activate.ps1
+```
+
+### 3. Install Python dependencies
+
+```bash
+python -m pip install --upgrade pip
 pip install -r requirements.txt
 ```
 
-3. Configure PostgreSQL credentials in a `.env` file or environment variables:
+### 4. Configure PostgreSQL
 
-```
-PGHOST=localhost
-PGPORT=5432
-PGDATABASE=claims_db
-PGUSER=youruser
-PGPASSWORD=yourpassword
-PG_STATEMENT_TIMEOUT_MS=30000
-```
+Create or configure the PostgreSQL database used by the application (for example, `claims_db`), and ensure the database schema and required tables are available.
 
-4. Run a quick syntax check:
+Set the database connection and other required application settings in your local `.env` file using the variable names expected by the project code. Do not commit `.env` or place database passwords, API keys, or other secrets in source control.
+
+### 5. Configure Ollama (local LLM)
+
+Install and start Ollama, then download the model configured for the application. For the example model:
 
 ```bash
-python -m compileall -q .
+ollama pull qwen3.5:4b
 ```
 
-5. Run the database test suite (requires DB connection):
+Ensure the Ollama service is running and that the application is configured to use the local OpenAI-compatible endpoint:
 
-```bash
-python tools.py
+```text
+http://localhost:11434/v1
 ```
 
-Or run specific checks in an interactive Python session:
+No hosted OpenAI API key or paid external LLM service is required for the local Ollama setup. The `openai` Python package is retained because it can communicate with Ollama's compatible API.
 
-```bash
-python -c "from tools import database_health; print(database_health())"
+### 6. Start the application
 
-## Run the applications
-
-The primary user interface is `app.py`. It includes claims analytics,
-natural-language database questions, visualizations, and investigation cases:
+From the project directory, with the virtual environment active:
 
 ```bash
 streamlit run app.py
 ```
 
-The investigation API is a separate backend for external clients:
+## MCP and database access
+
+For the analytical/read-query workflow:
+
+1. The application interprets the user's request.
+2. Local intent and complexity logic determines how the request is handled.
+3. The agent prepares an analytical query.
+4. The MCP client sends the request to the MCP server.
+5. The MCP server validates the SQL and invokes its database functions.
+6. Results are returned to the application for analysis and display.
+
+The MCP server is the intended controlled boundary for analytical database reads. Database functions in `tools.py` may be used internally by the MCP server; this does not mean that application feature modules should bypass the MCP client.
+
+Claims generation is a separate workflow and may write generated records directly to PostgreSQL through `agentfor.py`.
+
+## Security and configuration
+
+- Keep `.env` out of Git.
+- Never commit database credentials, access tokens, or private data.
+- Use a database account with only the permissions required by each component.
+- Keep analytical SQL validation enabled.
+- Restrict database access to trusted application components.
+- Avoid exposing the PostgreSQL server or Ollama service publicly unless access is properly secured.
+- Treat claims and health-insurance data as sensitive information.
+
+## Troubleshooting
+
+### MCP connection or tool errors
+
+- Confirm that the virtual environment is active.
+- Confirm that dependencies were installed from `requirements.txt`.
+- Confirm that the MCP client and server files are present.
+- Check the application logs for MCP startup and tool-execution errors.
+
+### PostgreSQL connection errors
+
+- Confirm that PostgreSQL is running.
+- Check the database name, host, port, username, and password in the local configuration.
+- Confirm that the required database and tables exist.
+- Confirm that the database user has the necessary permissions.
+
+### Local model errors
+
+- Confirm that Ollama is running.
+- Confirm that the configured model is downloaded (`ollama list`).
+- Check that the application is using the correct local endpoint and model name.
+
+### Missing Python modules
+
+Activate the project virtual environment and run:
 
 ```bash
-uvicorn investigation_api:app --reload
+pip install -r requirements.txt
 ```
 
-## Live database generator
+## Development notes
 
-`live_claim_generator.py` only produces claim payloads. It never connects to
-PostgreSQL. The primary Streamlit app (`app.py`) starts the `agentfor.py`
-ingestion loop automatically when writer credentials are configured. It inserts
-an initial batch on startup, then generates another batch every 10 seconds by
-default.
-
-Configure separate credentials; do not put writer credentials in `PGUSER` or
-`PGPASSWORD` because those variables are used by the read-only agent:
-
-```text
-PGUSER=agent_ro
-PGPASSWORD=read_only_password
-PG_WRITER_USER=claims_generator
-PG_WRITER_PASSWORD=writer_password
-```
-
-To disable app auto-start, set `AUTO_START_CLAIM_GENERATOR=false`. Set
-`CLAIM_GENERATION_INTERVAL_SECONDS` to change the interval. To run ingestion
-separately from the Streamlit app, use:
-
-```bash
-.venv/bin/python agentfor.py
-```
-
-Do not run this standalone service at the same time as the Streamlit app, or
-both processes will generate claims. The producer can also be used independently
-by importing `generate_claim()` or `generate_claims()`. The ingestion service
-does not delete existing records. Stop the standalone service with `Ctrl+C`.
-
-## Anomaly analysis
-
-The primary app exposes four deterministic analysis modes:
-
-- Robust county investigation: MAD-based distribution and structural signals.
-- Robust county anomaly ranking: two-part monetary features scored with median/MAD.
-- Peer-normalized claim scoring: claim amount compared with type/facility-level peers.
-- Temporal anomaly detection: county-month volume and exposure compared with prior months.
-- Evidence report: monetary, insurer, facility, type, repetition, and daily-activity evidence.
-- Legacy county profile: detailed county, national comparison, and distribution diagnostics.
-- Database-wide complex analytics: volume, amount, monthly, cancellation, concentration, and data-quality findings.
-
-Recommended algorithms for this claims data:
-
-1. Use median/MAD or IQR and log-transformed amounts for robust outlier scores.
-2. Use a two-part monetary model: zero-claim rate plus the positive-amount distribution.
-3. Normalize claims against peers by claim type, facility, insurer, and facility category.
-4. Use rolling temporal baselines; Poisson or negative-binomial models are better for claim counts than ordinary z-scores.
-5. Add concentration and repetition features, including facility/insurer exposure share, repeated amounts, same-client same-day activity, and bundle/link relationships.
-6. Use Isolation Forest only after creating a claim-level feature table. It should prioritize investigations, not estimate fraud probability.
-
-The peer and temporal modes are deterministic and thresholded for review. They
-do not label claims as fraudulent; they prioritize records or periods for
-investigation.
-
-### How the advanced detectors affect the system
-
-- **Isolation Forest + LOF:** When selected in the app, the system loads a bounded recent claim sample and builds features from amount, cancellation, repeated amounts, same-client-day activity, same-facility-day activity, and client-facility repetition. Isolation Forest finds globally unusual combinations. LOF compares each claim with its nearest feature neighbors. Claims flagged by both models are shown as the strongest candidates.
-- **Client-facility relationship anomalies:** The system groups claims into client/facility edges and ranks unusually dense relationships by interaction count. This surfaces relationships that need contextual review; it does not imply wrongdoing.
-- **Poisson vs Negative Binomial check:** The system measures monthly claim-count dispersion. If variance is close to the mean, Poisson monitoring is recommended. If variance is much larger, Negative Binomial monitoring is recommended because the data is overdispersed.
-
-The detectors are intentionally run only after the user submits an analysis
-mode. They do not run during normal dashboard refreshes or ordinary natural-
-language questions. Their outputs are stored in the Streamlit session and are
-displayed as investigation-priority evidence alongside the existing case
-workflow.
-
-All anomaly outputs are investigation-priority evidence. They are not fraud determinations.
-```
-
-## Performance & LLM Optimization
-
-The agent incorporates several key optimizations for low-latency, deterministic execution:
-
-1. **Structured Output (`response_format={"type": "json_object"}`)**:
-   - **Complexity Scoring**: Uses Groq/OpenAI JSON mode with `{"score": <1-10>}` to eliminate regex parsing errors and shave off unnecessary tokens.
-   - **SQL Generation**: Constrains local Ollama generation to JSON format (`{"sql": "<PostgreSQL query>"}`), pruning the search space and speeding up token decoding.
-
-2. **Complexity Cache (`_COMPLEXITY_CACHE`)**:
-   - Scores are cached in memory keyed on `normalize_question()`, mirroring `_QUERY_CACHE`.
-   - Repeated questions and template/button clicks avoid paying a remote Groq round-trip.
-
-3. **Model Residency (`keep_alive`)**:
-   - Configured via `OLLAMA_KEEP_ALIVE=30m` (or `-1` for indefinite).
-   - Eliminates cold reload latency spikes between user queries on CPU and consumer GPU setups.
-
-4. **Model Quantization (Q4_K_M GGUF)**:
-   - Recommended quantization level: `Q4_K_M` (e.g. `qwen3.5:4b` or `llama3.2:3b`).
-   - Offers the optimal balance between SQL accuracy, VRAM/RAM footprint, and CPU inference speed.
-
-5. **Token Prediction Limit (`num_predict` / `MAX_SQL_TOKENS`)**:
-   - Reduced from 1200 to 200 (`MAX_SQL_TOKENS=200`).
-   - Slashes tail latency by preventing runaway generation and reducing backend output buffer allocation.
-
-6. **Tightly Sized Context Window (`num_ctx`)**:
-   - Measured against fixed `DATABASE_SCHEMA` + system prompt (~780 tokens).
-   - Set to `NUM_CTX=2048` instead of oversized defaults (4k–131k), saving significant KV-cache RAM and compute.
-
-7. **Complex-query review**:
-   - Deterministic planner matches continue to execute their validated SQL directly.
-   - Questions scored in the `MULTI_STEP` band (8–10) use the configured hosted API to propose SQL; the local Ollama model must explicitly approve it before execution.
-   - Configure `COMPLEXITY_API_KEY` or `GROQ_API_KEY` to enable hosted scoring and SQL generation.
-   - Set `REMOTE_SQL_MODEL`, `REMOTE_SQL_MAX_TOKENS` (default `1200`), and `REMOTE_SQL_TIMEOUT` to configure hosted SQL generation. The model defaults to `COMPLEXITY_MODEL` and the timeout to 30 seconds.
-   - The system never executes model-generated Python. SQL remains read-only and is validated before it reaches PostgreSQL.
-
+- Keep analytical database access routed through the MCP client and server.
+- When adding a new analytical feature, pass the MCP query executor into functions that need database reads.
+- Keep claims generation/write operations clearly separated from analytical read operations.
+- Back up files before making broad changes and run syntax checks or focused tests after edits.
+- Update this README when the actual architecture, configuration variables, or setup process changes.
